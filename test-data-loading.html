@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Data Loading Test</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/papaparse/5.4.1/papaparse.min.js"></script>
+</head>
+<body>
+    <h1>Data Loading Test</h1>
+    <div id="results"></div>
+
+    <script>
+        // Test data loading functionality
+        async function testDataLoading() {
+            const resultsDiv = document.getElementById('results');
+            
+            try {
+                // Test loading microarray DE data
+                console.log('Testing microarray DE data loading...');
+                const response = await fetch('Microarray_data/001_DE_MUSCLE_18832_Stephens_2010_HomoSapiens.txt');
+                if (!response.ok) {
+                    throw new Error(`Failed to load microarray DE data: ${response.status}`);
+                }
+                const content = await response.text();
+                
+                // Parse the data
+                const lines = content.split('\n');
+                const header = lines[0].split('\t');
+                const data = [];
+                
+                for (let i = 1; i < Math.min(lines.length, 10); i++) { // Only first 10 rows for testing
+                    if (!lines[i].trim()) continue;
+                    
+                    const values = lines[i].split('\t');
+                    if (values.length < header.length) continue;
+                    
+                    const row = {};
+                    header.forEach((col, index) => {
+                        let value = values[index];
+                        if (value === 'NA' || value === '') {
+                            value = null;
+                        } else {
+                            const numValue = parseFloat(value);
+                            if (!isNaN(numValue)) {
+                                value = numValue;
+                            }
+                        }
+                        row[col] = value;
+                    });
+                    
+                    if (row['Gene.symbol'] && row['Gene.symbol'] !== 'NA') {
+                        data.push(row);
+                    }
+                }
+                
+                resultsDiv.innerHTML += `
+                    <h3>Microarray DE Data Test</h3>
+                    <p>Successfully loaded ${data.length} genes from microarray DE data</p>
+                    <p>Sample data:</p>
+                    <pre>${JSON.stringify(data.slice(0, 3), null, 2)}</pre>
+                `;
+                
+                // Test loading RNA-seq DE data
+                console.log('Testing RNA-seq DE data loading...');
+                const rnaseqResponse = await fetch('RNA-seq_data/01_DE_MUSCLE_200123310_Zimmers_2021_MusMusculus.tsv');
+                if (!rnaseqResponse.ok) {
+                    throw new Error(`Failed to load RNA-seq DE data: ${rnaseqResponse.status}`);
+                }
+                const rnaseqContent = await rnaseqResponse.text();
+                
+                // Parse RNA-seq data
+                const rnaseqLines = rnaseqContent.split('\n');
+                const rnaseqHeader = rnaseqLines[0].split('\t');
+                const rnaseqData = [];
+                
+                for (let i = 1; i < Math.min(rnaseqLines.length, 10); i++) {
+                    if (!rnaseqLines[i].trim()) continue;
+                    
+                    const values = rnaseqLines[i].split('\t');
+                    if (values.length < rnaseqHeader.length) continue;
+                    
+                    const row = {};
+                    rnaseqHeader.forEach((col, index) => {
+                        let value = values[index];
+                        if (value === 'NA' || value === '') {
+                            value = null;
+                        } else {
+                            const numValue = parseFloat(value);
+                            if (!isNaN(numValue)) {
+                                value = numValue;
+                            }
+                        }
+                        row[col] = value;
+                    });
+                    
+                    if (row['gene'] && row['gene'] !== 'NA') {
+                        rnaseqData.push(row);
+                    }
+                }
+                
+                resultsDiv.innerHTML += `
+                    <h3>RNA-seq DE Data Test</h3>
+                    <p>Successfully loaded ${rnaseqData.length} genes from RNA-seq DE data</p>
+                    <p>Sample data:</p>
+                    <pre>${JSON.stringify(rnaseqData.slice(0, 3), null, 2)}</pre>
+                `;
+                
+            } catch (error) {
+                console.error('Error testing data loading:', error);
+                resultsDiv.innerHTML += `
+                    <h3>Error</h3>
+                    <p style="color: red;">${error.message}</p>
+                `;
+            }
+        }
+        
+        // Run the test when page loads
+        testDataLoading();
+    </script>
+</body>
+</html> 
