@@ -1,22 +1,130 @@
-import React, { useState, useMemo } from 'react';
-import { ScatterChart, Scatter, XAxis, YAxis, CartesianGrid, ResponsiveContainer, ReferenceLine } from 'recharts';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { ScatterChart, Scatter, XAxis, YAxis, CartesianGrid, ResponsiveContainer, ReferenceLine, LabelList } from 'recharts';
 
 const VolcanoPlot = ({ data }) => {
   const [pValueThreshold, setPValueThreshold] = useState(0.05);
   const [foldChangeThreshold, setFoldChangeThreshold] = useState(1.0);
   const [useAdjustedPValue, setUseAdjustedPValue] = useState(true);
   const [topGenesCount, setTopGenesCount] = useState(10);
+  
+  // Web Worker state
+  const [processedData, setProcessedData] = useState({
+    plotData: [],
+    statistics: { upregulated: 0, downregulated: 0, notSignificant: 0 },
+    topGenes: [],
+    axisLimits: { xMin: -2, xMax: 2, yMin: 0, yMax: 5 }
+  });
+  const [isProcessing, setIsProcessing] = useState(false);
+  const workerRef = useRef(null);
 
-  // Process data for plotting - ULTRA OPTIMIZED
-  const { plotData, statistics } = useMemo(() => {
+  // Initialize Web Worker
+  useEffect(() => {
+    console.log('🔧 Inicializando Web Worker...');
+    
+    if (typeof Worker !== 'undefined') {
+      try {
+        // Try different paths for the worker
+        const workerPaths = [
+          '/workers/volcanoPlotWorker.js',
+          './workers/volcanoPlotWorker.js',
+          'workers/volcanoPlotWorker.js',
+          `${window.location.origin}/workers/volcanoPlotWorker.js`
+        ];
+        
+        let workerCreated = false;
+        
+        for (const path of workerPaths) {
+          try {
+            console.log(`🔄 Tentando criar Web Worker em: ${path}`);
+            workerRef.current = new Worker(path);
+            console.log('✅ Web Worker criado com sucesso!');
+            workerCreated = true;
+            break;
+          } catch (pathError) {
+            console.log(`❌ Falha no caminho ${path}:`, pathError.message);
+          }
+        }
+        
+        if (!workerCreated) {
+          throw new Error('Não foi possível criar Web Worker em nenhum caminho');
+        }
+        
+        workerRef.current.onmessage = function(e) {
+          console.log('📥 Resposta recebida do Web Worker:', e.data);
+          if (e.data.success) {
+            setProcessedData(e.data);
+            console.log('✅ Dados processados pelo Web Worker');
+          } else {
+            console.error('❌ Erro do Web Worker:', e.data.error);
+          }
+          setIsProcessing(false);
+        };
+
+        workerRef.current.onerror = function(error) {
+          console.error('❌ Erro no Web Worker:', error);
+          setIsProcessing(false);
+        };
+      } catch (error) {
+        console.error('❌ Falha ao criar Web Worker:', error);
+        workerRef.current = null;
+      }
+    } else {
+      console.warn('⚠️ Web Workers não suportados neste navegador');
+      workerRef.current = null;
+    }
+
+    return () => {
+      if (workerRef.current) {
+        console.log('🔄 Terminando Web Worker...');
+        workerRef.current.terminate();
+      }
+    };
+  }, []);
+
+  // Process data with Web Worker
+  useEffect(() => {
+    if (!data || data.length === 0 || !workerRef.current) {
+      console.log('🔄 Usando fallback processing (sem Web Worker)');
+      setProcessedData({
+        plotData: [],
+        statistics: { upregulated: 0, downregulated: 0, notSignificant: 0 },
+        topGenes: [],
+        axisLimits: { xMin: -2, xMax: 2, yMin: 0, yMax: 5 }
+      });
+      return;
+    }
+
+    console.log('🚀 Enviando dados para Web Worker...');
+    setIsProcessing(true);
+    
+    // Send data to worker
+    workerRef.current.postMessage({
+      data,
+      pValueThreshold,
+      foldChangeThreshold,
+      useAdjustedPValue,
+      topGenesCount
+    });
+  }, [data, pValueThreshold, foldChangeThreshold, useAdjustedPValue, topGenesCount]);
+
+  // Fallback processing if Web Worker fails
+  const fallbackProcessing = useMemo(() => {
     if (!data || data.length === 0) {
-      return { plotData: [], statistics: { upregulated: 0, downregulated: 0, notSignificant: 0 } };
+      return {
+        plotData: [],
+        statistics: { upregulated: 0, downregulated: 0, notSignificant: 0 },
+        topGenes: [],
+        axisLimits: { xMin: -2, xMax: 2, yMin: 0, yMax: 5 }
+      };
     }
 
     const result = [];
     let upregulated = 0;
     let downregulated = 0;
     let notSignificant = 0;
+    
+    // Create array with gene information for ranking
+    const genesWithInfo = [];
     
     for (let i = 0; i < data.length; i++) {
       const gene = data[i];
@@ -42,42 +150,59 @@ const VolcanoPlot = ({ data }) => {
         notSignificant++;
       }
 
-      result.push({
+      const plotPoint = {
         x: log2FC,
         y: -Math.log10(Math.max(pValue, 1e-300)),
-        significance
-      });
+        significance,
+        geneSymbol: gene.geneSymbol || `Gene_${i}`,
+        pValue: pValue,
+        log2FC: log2FC
+      };
+
+      result.push(plotPoint);
+      
+      // Add to ranking array if significant
+      if (significance !== 'notSignificant') {
+        genesWithInfo.push({
+          ...plotPoint,
+          manhattanDistance: Math.abs(log2FC) + Math.abs(-Math.log10(Math.max(pValue, 1e-300))),
+          euclideanDistance: Math.sqrt(Math.pow(log2FC, 2) + Math.pow(-Math.log10(Math.max(pValue, 1e-300)), 2))
+        });
+      }
     }
 
-    return {
-      plotData: result,
-      statistics: { upregulated, downregulated, notSignificant }
-    };
-  }, [data, pValueThreshold, foldChangeThreshold, useAdjustedPValue]);
+    // Sort by Manhattan distance (like VolcaNoseR) and get top genes
+    genesWithInfo.sort((a, b) => b.manhattanDistance - a.manhattanDistance);
+    const topGenes = genesWithInfo.slice(0, topGenesCount);
 
-  // Calculate axis limits - OPTIMIZED
-  const axisLimits = useMemo(() => {
-    if (!plotData || plotData.length === 0) {
-      return { xMin: -2, xMax: 2, yMin: 0, yMax: 5 };
-    }
-
+    // Calculate axis limits
     let xMin = Infinity, xMax = -Infinity;
     let yMax = -Infinity;
 
-    for (let i = 0; i < plotData.length; i++) {
-      const gene = plotData[i];
+    for (let i = 0; i < result.length; i++) {
+      const gene = result[i];
       if (gene.x < xMin) xMin = gene.x;
       if (gene.x > xMax) xMax = gene.x;
       if (gene.y > yMax) yMax = gene.y;
     }
 
-    return {
+    const axisLimits = {
       xMin: Math.floor(xMin * 1.1 * 10) / 10,
       xMax: Math.ceil(xMax * 1.1 * 10) / 10,
       yMin: 0,
       yMax: Math.ceil(yMax * 1.1 * 10) / 10
     };
-  }, [plotData]);
+
+    return {
+      plotData: result,
+      statistics: { upregulated, downregulated, notSignificant },
+      topGenes,
+      axisLimits
+    };
+  }, [data, pValueThreshold, foldChangeThreshold, useAdjustedPValue, topGenesCount]);
+
+  // Use Web Worker data or fallback
+  const { plotData, statistics, topGenes, axisLimits } = workerRef.current ? processedData : fallbackProcessing;
 
   if (!data || data.length === 0) {
     return (
@@ -179,6 +304,16 @@ const VolcanoPlot = ({ data }) => {
             </select>
           </div>
         </div>
+
+        {/* Processing Status */}
+        {isProcessing && (
+          <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-md">
+            <div className="flex items-center">
+              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600 mr-2"></div>
+              <span className="text-sm text-blue-700">Processing data with Web Worker...</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Volcano Plot */}
@@ -270,6 +405,24 @@ const VolcanoPlot = ({ data }) => {
               fill="#DC2626"
               opacity={0.8}
             />
+
+            {/* Top Genes with Labels */}
+            <Scatter 
+              data={topGenes}
+              fill="transparent"
+              stroke="#1F2937"
+              strokeWidth={2}
+              r={6}
+            >
+              <LabelList 
+                dataKey="geneSymbol" 
+                position="right"
+                offset={10}
+                fontSize={12}
+                fontWeight="600"
+                fill="#1F2937"
+              />
+            </Scatter>
           </ScatterChart>
         </ResponsiveContainer>
       </div>
@@ -306,7 +459,10 @@ const VolcanoPlot = ({ data }) => {
             Total Significant: {(statistics.upregulated + statistics.downregulated).toLocaleString()} genes
           </p>
           <p className="text-sm text-gray-400 mt-1">
-            Plot showing {plotData.length.toLocaleString()} genes
+            Plot showing {plotData.length.toLocaleString()} genes | Top {topGenes.length} genes labeled
+          </p>
+          <p className="text-xs text-gray-400 mt-1">
+            {workerRef.current ? 'Using Web Worker for optimal performance' : 'Using fallback processing'}
           </p>
         </div>
       </div>
